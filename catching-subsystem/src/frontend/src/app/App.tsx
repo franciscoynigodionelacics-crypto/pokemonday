@@ -59,6 +59,13 @@ export default function App() {
     void (async () => {
       try {
         await sendResultToMainSystem(payload);
+        if (payload.coinsEarned > 0) {
+          setPlayerData((current) =>
+            current
+              ? { ...current, coin_balance: Number(current.coin_balance ?? 0) + payload.coinsEarned }
+              : current,
+          );
+        }
         setSaveError('');
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Failed to save game result.';

@@ -73,12 +73,71 @@ function buildClue({ region, type, difficulty }) {
   return `I am a common ${type}-type Pokémon from ${region}.`;
 }
 
+function buildPokeGuessCategory({ type, difficulty, isStarter }) {
+  if (isStarter) return `${type}-type starter`;
+  if (difficulty === 'Hard') return `Rare ${type}-type Pokemon`;
+  if (difficulty === 'Medium') return `Less common ${type}-type Pokemon`;
+  return `Common ${type}-type Pokemon`;
+}
+
+function buildPokeGuessClue({ region, type, difficulty, genus, isStarter }) {
+  const cleanGenus = normalizeText(genus).replace(/\s*Pokemon$/i, '');
+  const rarityHint =
+    difficulty === 'Hard'
+      ? 'a rare'
+      : difficulty === 'Medium'
+        ? 'a less common'
+        : 'a common';
+  const starterHint = isStarter ? ' starter' : '';
+  const identityHint = cleanGenus ? ` and I am known as the ${cleanGenus}` : '';
+
+  return `I am ${rarityHint} ${type}-type${starterHint} from ${region}${identityHint}.`;
+}
+
 async function fetchPokeApiJson(url) {
   const response = await fetch(url);
   if (!response.ok) {
     throw new Error(`PokeAPI request failed: ${response.status}`);
   }
   return response.json();
+}
+
+async function buildWildPokemonFromDexId(dexId, region) {
+  const [pokemon, species] = await Promise.all([
+    fetchPokeApiJson(`https://pokeapi.co/api/v2/pokemon/${dexId}`),
+    fetchPokeApiJson(`https://pokeapi.co/api/v2/pokemon-species/${dexId}`),
+  ]);
+
+  const primaryType = pokemon?.types?.[0]?.type?.name;
+  const artwork =
+    pokemon?.sprites?.other?.['official-artwork']?.front_default ??
+    pokemon?.sprites?.other?.home?.front_default ??
+    pokemon?.sprites?.front_default;
+
+  if (!primaryType || !artwork) {
+    return null;
+  }
+
+  const type = toTitleCase(primaryType);
+  const englishGenus = species?.genera?.find((entry) => entry?.language?.name === 'en')?.genus;
+  const isStarter = starterDexIds.has(dexId);
+  const difficulty = getDifficulty({
+    dexId,
+    captureRate: Number(species?.capture_rate ?? 0),
+    isLegendary: Boolean(species?.is_legendary),
+    isMythical: Boolean(species?.is_mythical),
+  });
+
+  return {
+    pokemon_name: toTitleCase(pokemon.name),
+    type,
+    region,
+    image: artwork,
+    difficulty,
+    category: buildPokeGuessCategory({ type, difficulty, isStarter }),
+    clue: buildPokeGuessClue({ region, type, difficulty, genus: englishGenus, isStarter }),
+    cry: pokemon?.cries?.latest ?? pokemon?.cries?.legacy ?? null,
+  };
 }
 
 async function generateWildPokemonFromPokeApi() {
@@ -119,6 +178,26 @@ async function generateWildPokemonFromPokeApi() {
   }
 
   throw new Error('Unable to generate a wild Pokémon right now. Please try again.');
+}
+
+async function generateRandomWildPokemonGameSeed() {
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const region = randomFrom(regionNames);
+    const dexId = randomFrom(nativePokemonDexByRegion[region]);
+    const wildPokemon = await buildWildPokemonFromDexId(dexId, region);
+
+    if (wildPokemon) return wildPokemon;
+  }
+
+  throw new Error('Unable to generate a wild Pokemon right now. Please try again.');
+}
+
+async function generateWildPokemonGameData() {
+  const wildPokemon = await generateRandomWildPokemonGameSeed();
+
+  await ensurePokemonExistsFromWild(wildPokemon);
+
+  return wildPokemon;
 }
 
 async function findPlayerByName(playerName) {
@@ -369,8 +448,7 @@ app.get('/api/player/lookup', async (req, res) => {
 
 app.get('/api/wild-pokemon', async (_req, res) => {
   try {
-    const wildPokemon = await generateWildPokemonFromPokeApi();
-    await ensurePokemonExistsFromWild(wildPokemon);
+    const wildPokemon = await generateWildPokemonGameData();
     return res.status(200).json({ wildPokemon });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unexpected server error';
